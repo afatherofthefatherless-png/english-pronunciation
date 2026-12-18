@@ -114,25 +114,25 @@
     return '<article class="card" data-number="' + n + '" data-sub="' + esc(c.subgroup) + '" aria-labelledby="card-' + n + '-title">' +
       '<div class="card-head"><span class="card-no">Card ' + n + ' of 44</span><span class="card-sub">' + esc(c.subgroup) + '</span></div>' +
       '<div class="card-body">' +
-        '<div class="card-left"' + (state.view === "practice" ? ' role="button" tabindex="0" aria-expanded="' + (state.revealed[n] ? "true" : "false") + '" aria-controls="card-' + n + '-details"' : '') + '>' +
+        '<div class="card-left">' +
           '<p class="lbl">Sound symbol</p>' +
           '<p class="ipa-big" id="card-' + n + '-title" lang="en">' + esc(c.ipa) + '</p>' +
           '<p class="cue">' + esc(c.plainCue) + '</p>' +
           '<p class="lbl">Anchor word</p>' +
           '<p class="anchor">' + esc(c.anchor) + '</p>' +
-          (state.view === "practice" ? '<p class="flip-hint">' + (state.revealed[n] ? "Tap to hide the details." : "Tap to show spellings, mouth guide, words and the King James Bible phrase.") + '</p>' : '') +
+          '<button type="button" class="btn hear" data-hear="' + n + '" aria-pressed="false" aria-label="Hear it: ' + esc(c.anchor) + ', ' + esc(c.examples.join(", ")) + '">' + SPEAKER_SVG + '<span class="hear-label">Hear it</span></button>' +
         '</div>' +
         '<div class="divider" aria-hidden="true"></div>' +
-        '<div class="card-right" id="card-' + n + '-details">' +
+        '<div class="card-right-wrap">' +
+        '<div class="card-right" id="card-' + n + '-details"' + (state.view === "practice" && !state.revealed[n] ? ' aria-hidden="true" inert' : '') + '>' +
           '<div class="block"><p class="lbl">Common spellings</p><p class="val spellings">' + esc(c.spellings) + '</p></div>' +
           '<div class="block"><p class="lbl">How to say it</p><p class="val howto">' + esc(c.howToSay) + '</p></div>' +
           '<div class="block"><p class="lbl">Everyday words</p><p class="val examples">' + ex + '</p></div>' +
           '<div class="block"><p class="lbl">King James Bible</p><p class="val kjb-phrase">“' + esc(c.kjbPhrase) + '”</p><p class="val kjb-ref">' + esc(c.kjbRef) + '</p></div>' +
+          (state.view === "practice" ? '<button type="button" class="btn hide-btn" data-hide="' + n + '" aria-controls="card-' + n + '-details" aria-expanded="true">Hide details</button>' : '') +
         '</div>' +
-      '</div>' +
-      '<div class="card-actions">' +
-        '<button type="button" class="btn hear" data-hear="' + n + '" aria-pressed="false" aria-label="Hear it: ' + esc(c.anchor) + ', ' + esc(c.examples.join(", ")) + '">' + SPEAKER_SVG + '<span class="hear-label">Hear it</span></button>' +
-        (state.view === "practice" ? '<button type="button" class="btn flip-btn" data-flip="' + n + '" aria-expanded="' + (state.revealed[n] ? "true" : "false") + '">' + (state.revealed[n] ? "Hide details" : "Show details") + '</button>' : '') +
+        (state.view === "practice" ? '<div class="cover" aria-hidden="' + (state.revealed[n] ? "true" : "false") + '"><button type="button" class="btn show-btn" data-show="' + n + '" aria-controls="card-' + n + '-details" aria-expanded="' + (state.revealed[n] ? "true" : "false") + '"' + (state.revealed[n] ? ' tabindex="-1"' : '') + '>Show details</button></div>' : '') +
+        '</div>' +
       '</div>' +
     '</article>';
   }
@@ -202,12 +202,25 @@
 
   function byNumber(n) { return state.cards.filter(function (c) { return c.number === Number(n); })[0]; }
 
-  function toggleReveal(n) {
-    state.revealed[n] = !state.revealed[n];
-    render();
-    var left = grid.querySelector(".card-left");
-    if (left) left.focus({ preventScroll: true });
+  /* Practice: lift the cover off the right-hand details, or lay it back down, without rebuilding the card so the slide can play. */
+  function setRevealed(n, on) {
+    state.revealed[n] = on;
+    var card = grid.querySelector('.card[data-number="' + n + '"]');
+    if (!card) return;
+    card.classList.toggle("revealed", on);
+    var right = card.querySelector(".card-right");
+    var cover = card.querySelector(".cover");
+    var showBtn = card.querySelector(".show-btn");
+    var hideBtn = card.querySelector(".hide-btn");
+    if (on) { right.removeAttribute("aria-hidden"); right.removeAttribute("inert"); }
+    else { right.setAttribute("aria-hidden", "true"); right.setAttribute("inert", ""); }
+    if (cover) cover.setAttribute("aria-hidden", on ? "true" : "false");
+    if (showBtn) { showBtn.setAttribute("aria-expanded", on ? "true" : "false"); if (on) showBtn.setAttribute("tabindex", "-1"); else showBtn.removeAttribute("tabindex"); }
+    var focusEl = on ? hideBtn : showBtn;
+    if (focusEl) focusEl.focus({ preventScroll: true });
   }
+
+  function coverAll() { state.revealed = {}; }
 
   function stopSpeech() {
     if (synth) { speakToken++; try { synth.cancel(); } catch (e) {} }
@@ -218,38 +231,35 @@
     var hear = e.target.closest("[data-hear]");
     if (hear) { var c = byNumber(hear.getAttribute("data-hear")); if (c) speak(c, hear); return; }
     if (state.view !== "practice") return;
-    var flip = e.target.closest("[data-flip]");
-    var left = e.target.closest(".card-left");
-    if (flip) toggleReveal(flip.getAttribute("data-flip"));
-    else if (left) toggleReveal(left.closest(".card").getAttribute("data-number"));
-  });
-  grid.addEventListener("keydown", function (e) {
-    if (state.view !== "practice") return;
-    var left = e.target.closest(".card-left");
-    if (left && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleReveal(left.closest(".card").getAttribute("data-number")); }
+    var show = e.target.closest("[data-show]");
+    var hide = e.target.closest("[data-hide]");
+    if (show) setRevealed(show.getAttribute("data-show"), true);
+    else if (hide) setRevealed(hide.getAttribute("data-hide"), false);
   });
 
   filtersEl.addEventListener("click", function (e) {
     var b = e.target.closest(".filter-btn");
     if (!b) return;
     stopSpeech();
+    coverAll();
     state.group = b.getAttribute("data-group");
     state.practiceIndex = 0;
     render();
   });
-  searchEl.addEventListener("input", function () { state.query = searchEl.value; state.practiceIndex = 0; render(); });
-  clearEl.addEventListener("click", function () { searchEl.value = ""; state.query = ""; state.practiceIndex = 0; render(); searchEl.focus(); });
+  searchEl.addEventListener("input", function () { state.query = searchEl.value; state.practiceIndex = 0; coverAll(); render(); });
+  clearEl.addEventListener("click", function () { searchEl.value = ""; state.query = ""; state.practiceIndex = 0; coverAll(); render(); searchEl.focus(); });
 
   function setView(v) {
     stopSpeech();
     state.view = v;
     state.practiceIndex = 0;
+    coverAll();
     render();
   }
   browseBtn.addEventListener("click", function () { setView("browse"); });
   practiceBtn.addEventListener("click", function () { setView("practice"); });
-  prevBtn.addEventListener("click", function () { stopSpeech(); state.practiceIndex--; render(); });
-  nextBtn.addEventListener("click", function () { stopSpeech(); state.practiceIndex++; render(); });
+  prevBtn.addEventListener("click", function () { stopSpeech(); coverAll(); state.practiceIndex--; render(); });
+  nextBtn.addEventListener("click", function () { stopSpeech(); coverAll(); state.practiceIndex++; render(); });
 
   /* Jump links to steps open that step */
   document.addEventListener("click", function (e) {

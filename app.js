@@ -73,17 +73,37 @@
     return card.anchor + ". " + card.examples.join(", ") + ".";
   }
 
+  /* Recorded UK English clips (en-GB-RyanNeural, -9%), one per card: audio/card-01.mp3 ... audio/card-44.mp3.
+     Relative path, so it works over http(s) and from a file:// copy. */
+  var currentAudio = null;
+  var audioToken = 0;
+
+  function clipPath(n) {
+    n = Number(n);
+    return "audio/card-" + (n < 10 ? "0" : "") + n + ".mp3";
+  }
+
+  function stopAudio() {
+    audioToken++;
+    if (!currentAudio) return;
+    var a = currentAudio;
+    currentAudio = null;
+    a.onended = a.onerror = a.onpause = null;
+    try { a.pause(); } catch (e) {}
+    try { a.removeAttribute("src"); a.load(); } catch (e) {}
+  }
+
+  /* Fallback: the browser's own en-GB voice, used only when the recorded clip cannot load or play. */
   function speak(card, btn) {
     if (!synth) {
       showSpeechMsg("This browser cannot speak the words aloud. Read the anchor word and the everyday words on the card instead.");
+      setSpeaking(btn, false);
+      if (speakingBtn === btn) speakingBtn = null;
       return;
     }
-    showSpeechMsg("");
     speakToken++;
     var token = speakToken;
     try { synth.cancel(); } catch (e) {}
-    if (speakingBtn && speakingBtn !== btn) setSpeaking(speakingBtn, false);
-    setSpeaking(speakingBtn, false);
     var u = new window.SpeechSynthesisUtterance(speechText(card));
     u.lang = "en-GB";
     var v = pickGBVoice();
@@ -103,6 +123,53 @@
     speakingBtn = btn;
     setSpeaking(btn, true);
     synth.speak(u);
+  }
+
+  function playClip(card, btn) {
+    /* Tapping the button that is playing stops it. */
+    if (speakingBtn === btn) {
+      stopSpeech();
+      showSpeechMsg("");
+      return;
+    }
+    /* Stop any other clip or fallback voice first, so two cards never talk over each other. */
+    stopSpeech();
+    showSpeechMsg("");
+    if (typeof window.Audio !== "function") { speak(card, btn); return; }
+
+    var token = ++audioToken;
+    var a;
+    try { a = new window.Audio(clipPath(card.number)); } catch (e) { speak(card, btn); return; }
+    currentAudio = a;
+    speakingBtn = btn;
+    setSpeaking(btn, true);
+
+    var fellBack = false;
+    var fail = function () {
+      if (token !== audioToken || fellBack) return;
+      fellBack = true;
+      stopAudio();
+      speak(card, btn);
+    };
+    var finish = function () {
+      if (token !== audioToken) return;
+      currentAudio = null;
+      setSpeaking(btn, false);
+      if (speakingBtn === btn) speakingBtn = null;
+    };
+    a.onended = finish;
+    a.onerror = fail;
+    a.onpause = function () {
+      /* Paused by something outside the page. */
+      if (token !== audioToken || a.ended) return;
+      finish();
+    };
+
+    var p;
+    try { p = a.play(); } catch (e) { fail(); return; }
+    if (p && typeof p.then === "function") {
+      p.then(null, function () { fail(); });
+    }
   }
 
   /* ---------- Rendering ---------- */
@@ -223,13 +290,14 @@
   function coverAll() { state.revealed = {}; }
 
   function stopSpeech() {
+    stopAudio();
     if (synth) { speakToken++; try { synth.cancel(); } catch (e) {} }
     if (speakingBtn) { setSpeaking(speakingBtn, false); speakingBtn = null; }
   }
 
   grid.addEventListener("click", function (e) {
     var hear = e.target.closest("[data-hear]");
-    if (hear) { var c = byNumber(hear.getAttribute("data-hear")); if (c) speak(c, hear); return; }
+    if (hear) { var c = byNumber(hear.getAttribute("data-hear")); if (c) playClip(c, hear); return; }
     if (state.view !== "practice") return;
     var show = e.target.closest("[data-show]");
     var hide = e.target.closest("[data-hide]");

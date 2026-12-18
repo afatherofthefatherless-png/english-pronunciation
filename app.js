@@ -1,0 +1,273 @@
+(function () {
+  "use strict";
+
+  var SUBGROUPS = ["Short vowels", "Long vowels", "Diphthongs", "Consonants — pairs", "Consonants — single sounds"];
+  var state = { data: null, cards: [], group: "all", query: "", view: "browse", practiceIndex: 0, revealed: {} };
+
+  var grid = document.getElementById("card-grid");
+  var filtersEl = document.getElementById("filters");
+  var searchEl = document.getElementById("search");
+  var clearEl = document.getElementById("clear-search");
+  var countEl = document.getElementById("result-count");
+  var emptyEl = document.getElementById("empty");
+  var browseBtn = document.getElementById("view-browse");
+  var practiceBtn = document.getElementById("view-practice");
+  var navEl = document.getElementById("practice-nav");
+  var prevBtn = document.getElementById("prev-card");
+  var nextBtn = document.getElementById("next-card");
+  var posEl = document.getElementById("practice-pos");
+  var speechMsg = document.getElementById("speech-msg");
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function loadData() {
+    var embedded = window.PRONUNCIATION_CARDS && Array.isArray(window.PRONUNCIATION_CARDS.cards) ? window.PRONUNCIATION_CARDS : null;
+    if (location.protocol === "file:" || typeof fetch !== "function") return Promise.resolve(embedded);
+    return fetch("data/cards.json", { cache: "no-cache" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .catch(function () { return embedded; });
+  }
+
+  /* ---------- Speech ---------- */
+  var synth = (typeof window.speechSynthesis !== "undefined" && window.speechSynthesis && typeof window.SpeechSynthesisUtterance === "function") ? window.speechSynthesis : null;
+  var voices = [];
+  var speakingBtn = null;
+  var speakToken = 0;
+
+  function refreshVoices() {
+    if (!synth) return;
+    try { voices = synth.getVoices() || []; } catch (e) { voices = []; }
+  }
+  if (synth) {
+    refreshVoices();
+    if (typeof synth.addEventListener === "function") synth.addEventListener("voiceschanged", refreshVoices);
+    else synth.onvoiceschanged = refreshVoices;
+  }
+
+  function pickGBVoice() {
+    refreshVoices();
+    var gb = voices.filter(function (v) { return v.lang && v.lang.replace("_", "-").toLowerCase().indexOf("en-gb") === 0; });
+    if (!gb.length) return null;
+    var local = gb.filter(function (v) { try { return v.localService; } catch (e) { return false; } });
+    return (local[0] || gb[0]);
+  }
+
+  function setSpeaking(btn, on) {
+    if (!btn) return;
+    btn.classList.toggle("speaking", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    var label = btn.querySelector(".hear-label");
+    if (label) label.textContent = on ? "Playing" : "Hear it";
+  }
+
+  function showSpeechMsg(text) {
+    speechMsg.textContent = text;
+    speechMsg.hidden = !text;
+  }
+
+  function speechText(card) {
+    return card.anchor + ". " + card.examples.join(", ") + ".";
+  }
+
+  function speak(card, btn) {
+    if (!synth) {
+      showSpeechMsg("This browser cannot speak the words aloud. Read the anchor word and the everyday words on the card instead.");
+      return;
+    }
+    showSpeechMsg("");
+    speakToken++;
+    var token = speakToken;
+    try { synth.cancel(); } catch (e) {}
+    if (speakingBtn && speakingBtn !== btn) setSpeaking(speakingBtn, false);
+    setSpeaking(speakingBtn, false);
+    var u = new window.SpeechSynthesisUtterance(speechText(card));
+    u.lang = "en-GB";
+    var v = pickGBVoice();
+    if (v) { try { u.voice = v; } catch (e) { /* lang en-GB still applies */ } }
+    u.rate = 0.85;
+    var done = function () {
+      if (token !== speakToken) return;
+      setSpeaking(btn, false);
+      if (speakingBtn === btn) speakingBtn = null;
+    };
+    u.onend = done;
+    u.onerror = function (ev) {
+      done();
+      if (ev && (ev.error === "canceled" || ev.error === "interrupted")) return;
+      showSpeechMsg("The browser could not play the sound. Check the volume, or read the words on the card.");
+    };
+    speakingBtn = btn;
+    setSpeaking(btn, true);
+    synth.speak(u);
+  }
+
+  /* ---------- Rendering ---------- */
+  var SPEAKER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+
+  function cardHTML(c) {
+    var n = c.number;
+    var ex = c.examples.map(function (w) { return '<span>' + esc(w) + '</span>'; }).join("");
+    return '<article class="card" data-number="' + n + '" data-sub="' + esc(c.subgroup) + '" aria-labelledby="card-' + n + '-title">' +
+      '<div class="card-head"><span class="card-no">Card ' + n + ' of 44</span><span class="card-sub">' + esc(c.subgroup) + '</span></div>' +
+      '<div class="card-body">' +
+        '<div class="card-left"' + (state.view === "practice" ? ' role="button" tabindex="0" aria-expanded="' + (state.revealed[n] ? "true" : "false") + '" aria-controls="card-' + n + '-details"' : '') + '>' +
+          '<p class="lbl">Sound symbol</p>' +
+          '<p class="ipa-big" id="card-' + n + '-title" lang="en">' + esc(c.ipa) + '</p>' +
+          '<p class="cue">' + esc(c.plainCue) + '</p>' +
+          '<p class="lbl">Anchor word</p>' +
+          '<p class="anchor">' + esc(c.anchor) + '</p>' +
+          (state.view === "practice" ? '<p class="flip-hint">' + (state.revealed[n] ? "Tap to hide the details." : "Tap to show spellings, mouth guide, words and the King James Bible phrase.") + '</p>' : '') +
+        '</div>' +
+        '<div class="divider" aria-hidden="true"></div>' +
+        '<div class="card-right" id="card-' + n + '-details">' +
+          '<div class="block"><p class="lbl">Common spellings</p><p class="val spellings">' + esc(c.spellings) + '</p></div>' +
+          '<div class="block"><p class="lbl">How to say it</p><p class="val howto">' + esc(c.howToSay) + '</p></div>' +
+          '<div class="block"><p class="lbl">Everyday words</p><p class="val examples">' + ex + '</p></div>' +
+          '<div class="block"><p class="lbl">King James Bible</p><p class="val kjb-phrase">“' + esc(c.kjbPhrase) + '”</p><p class="val kjb-ref">' + esc(c.kjbRef) + '</p></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card-actions">' +
+        '<button type="button" class="btn hear" data-hear="' + n + '" aria-pressed="false" aria-label="Hear it: ' + esc(c.anchor) + ', ' + esc(c.examples.join(", ")) + '">' + SPEAKER_SVG + '<span class="hear-label">Hear it</span></button>' +
+        (state.view === "practice" ? '<button type="button" class="btn flip-btn" data-flip="' + n + '" aria-expanded="' + (state.revealed[n] ? "true" : "false") + '">' + (state.revealed[n] ? "Hide details" : "Show details") + '</button>' : '') +
+      '</div>' +
+    '</article>';
+  }
+
+  function norm(s) { return String(s).toLowerCase().replace(/[“”"’']/g, "").trim(); }
+
+  function matches(c, q) {
+    if (!q) return true;
+    var hay = [c.ipa, c.ipa.replace(/\//g, ""), c.plainCue, c.anchor, c.spellings, c.examples.join(" "), c.kjbPhrase, c.kjbRef, c.kjbWord, c.subgroup, "card " + c.number]
+      .map(norm).join(" | ");
+    return q.split(/\s+/).every(function (part) { return hay.indexOf(part) !== -1; });
+  }
+
+  function filtered() {
+    var q = norm(state.query);
+    return state.cards.filter(function (c) {
+      return (state.group === "all" || c.subgroup === state.group) && matches(c, q);
+    });
+  }
+
+  function renderFilters() {
+    var html = '<button type="button" class="btn filter-btn" data-group="all" aria-pressed="' + (state.group === "all") + '">All 44</button>';
+    SUBGROUPS.forEach(function (s) {
+      var n = state.cards.filter(function (c) { return c.subgroup === s; }).length;
+      html += '<button type="button" class="btn filter-btn" data-group="' + esc(s) + '" style="--acc:' + colourFor(s) + '" aria-pressed="' + (state.group === s) + '"><span class="dot" aria-hidden="true"></span>' + esc(s) + ' (' + n + ')</button>';
+    });
+    filtersEl.innerHTML = html;
+  }
+  function colourFor(s) {
+    return { "Short vowels": "var(--short)", "Long vowels": "var(--long)", "Diphthongs": "var(--diph)", "Consonants — pairs": "var(--pairs)", "Consonants — single sounds": "var(--single)" }[s] || "var(--short)";
+  }
+
+  function render() {
+    var list = filtered();
+    var practice = state.view === "practice";
+    grid.className = "card-grid " + (practice ? "practice" : "browse");
+    browseBtn.setAttribute("aria-pressed", String(!practice));
+    practiceBtn.setAttribute("aria-pressed", String(practice));
+    navEl.hidden = !practice;
+
+    if (practice && list.length) {
+      if (state.practiceIndex >= list.length) state.practiceIndex = list.length - 1;
+      if (state.practiceIndex < 0) state.practiceIndex = 0;
+      var c = list[state.practiceIndex];
+      grid.innerHTML = cardHTML(c);
+      var art = grid.firstElementChild;
+      if (state.revealed[c.number]) art.classList.add("revealed");
+      posEl.textContent = (state.practiceIndex + 1) + " of " + list.length + " · Card " + c.number;
+      prevBtn.disabled = state.practiceIndex === 0;
+      nextBtn.disabled = state.practiceIndex === list.length - 1;
+    } else {
+      grid.innerHTML = list.map(cardHTML).join("");
+      posEl.textContent = "";
+      prevBtn.disabled = nextBtn.disabled = true;
+    }
+    emptyEl.hidden = list.length !== 0;
+
+    var total = state.cards.length;
+    var groupTxt = state.group === "all" ? "" : " in " + state.group;
+    var qTxt = state.query.trim() ? ' for “' + state.query.trim() + '”' : "";
+    countEl.textContent = list.length === total && !qTxt ? "Showing all " + total + " cards." : "Showing " + list.length + " of " + total + " cards" + groupTxt + qTxt + ".";
+
+    Array.prototype.forEach.call(filtersEl.querySelectorAll(".filter-btn"), function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-group") === state.group));
+    });
+  }
+
+  function byNumber(n) { return state.cards.filter(function (c) { return c.number === Number(n); })[0]; }
+
+  function toggleReveal(n) {
+    state.revealed[n] = !state.revealed[n];
+    render();
+    var left = grid.querySelector(".card-left");
+    if (left) left.focus({ preventScroll: true });
+  }
+
+  function stopSpeech() {
+    if (synth) { speakToken++; try { synth.cancel(); } catch (e) {} }
+    if (speakingBtn) { setSpeaking(speakingBtn, false); speakingBtn = null; }
+  }
+
+  grid.addEventListener("click", function (e) {
+    var hear = e.target.closest("[data-hear]");
+    if (hear) { var c = byNumber(hear.getAttribute("data-hear")); if (c) speak(c, hear); return; }
+    if (state.view !== "practice") return;
+    var flip = e.target.closest("[data-flip]");
+    var left = e.target.closest(".card-left");
+    if (flip) toggleReveal(flip.getAttribute("data-flip"));
+    else if (left) toggleReveal(left.closest(".card").getAttribute("data-number"));
+  });
+  grid.addEventListener("keydown", function (e) {
+    if (state.view !== "practice") return;
+    var left = e.target.closest(".card-left");
+    if (left && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleReveal(left.closest(".card").getAttribute("data-number")); }
+  });
+
+  filtersEl.addEventListener("click", function (e) {
+    var b = e.target.closest(".filter-btn");
+    if (!b) return;
+    stopSpeech();
+    state.group = b.getAttribute("data-group");
+    state.practiceIndex = 0;
+    render();
+  });
+  searchEl.addEventListener("input", function () { state.query = searchEl.value; state.practiceIndex = 0; render(); });
+  clearEl.addEventListener("click", function () { searchEl.value = ""; state.query = ""; state.practiceIndex = 0; render(); searchEl.focus(); });
+
+  function setView(v) {
+    stopSpeech();
+    state.view = v;
+    state.practiceIndex = 0;
+    render();
+  }
+  browseBtn.addEventListener("click", function () { setView("browse"); });
+  practiceBtn.addEventListener("click", function () { setView("practice"); });
+  prevBtn.addEventListener("click", function () { stopSpeech(); state.practiceIndex--; render(); });
+  nextBtn.addEventListener("click", function () { stopSpeech(); state.practiceIndex++; render(); });
+
+  /* Jump links to steps open that step */
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest('.step-links a[href^="#step-"]');
+    if (!a) return;
+    var d = document.querySelector(a.getAttribute("href"));
+    if (d && d.tagName === "DETAILS") d.open = true;
+  });
+
+  loadData().then(function (data) {
+    if (!data || !Array.isArray(data.cards)) {
+      grid.innerHTML = '<p class="empty">The card data did not load. Reload the page.</p>';
+      return;
+    }
+    state.data = data;
+    state.cards = data.cards.slice().sort(function (a, b) { return a.number - b.number; });
+    renderFilters();
+    render();
+    document.body.setAttribute("data-cards-ready", String(state.cards.length));
+  });
+})();
